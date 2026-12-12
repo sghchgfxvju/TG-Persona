@@ -46,4 +46,6 @@ if [ ! -e /app/data/friends.md ]; then
   fi
 fi
 
+/app/docker/restore.sh || true
+nohup /app/docker/backup-loop.sh >/dev/null 2>&1 &
 exec "$@"
