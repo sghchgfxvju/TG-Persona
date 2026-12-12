@@ -15,7 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl supervisor tzdata dpkg git openssl \
-        tesseract-ocr tesseract-ocr-chi-sim \
+        tesseract-ocr tesseract-ocr-chi-sim chromium xvfb fonts-noto-cjk fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
