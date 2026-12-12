@@ -16,6 +16,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl supervisor tzdata dpkg git openssl \
         tesseract-ocr tesseract-ocr-chi-sim chromium xvfb fonts-noto-cjk fonts-liberation \
+    && curl -fsSL -o /tmp/google-chrome-stable_current_amd64.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+    && apt-get install -y --no-install-recommends /tmp/google-chrome-stable_current_amd64.deb \
+    && rm -f /tmp/google-chrome-stable_current_amd64.deb \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -32,9 +35,7 @@ RUN chmod +x /app/docker/entrypoint.sh /app/docker/backup-loop.sh /app/docker/re
 # 匿名卷，看起来能启动，但下次重建就换新卷，账号 session 全丢。入口脚本会
 # 强制校验 /app/data 是显式挂载的持久卷。
 EXPOSE 8090
-
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8090/ >/dev/null || exit 1
-
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/supervisord.conf", "-n"]
