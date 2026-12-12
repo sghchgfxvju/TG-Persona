@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # tesseract 是主程序已有的 OCR 兜底；Chrome/Xvfb/字体/Python 可选包由用户在面板安装。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl supervisor tzdata dpkg \
+        ca-certificates curl supervisor tzdata dpkg git openssl \
         tesseract-ocr tesseract-ocr-chi-sim \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,7 +25,7 @@ RUN python -m venv /opt/venv \
 
 COPY . /app
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
-RUN chmod +x /app/docker/entrypoint.sh \
+RUN chmod +x /app/docker/entrypoint.sh /app/docker/backup-loop.sh /app/docker/restore.sh \
     && mkdir -p /app/data
 
 # 不声明 VOLUME：Dockerfile 的 VOLUME 会让漏写 -v 的 docker run 自动创建一个
