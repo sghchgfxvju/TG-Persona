@@ -13,8 +13,8 @@ for db in glob.glob('/tmp/data-backup/data/**/*.db', recursive=True):
     except Exception: pass
 PYEOF
   tar czf - -C /tmp/data-backup data 2>/dev/null | openssl enc -aes-256-cbc -salt -pbkdf2 -pass pass:"$PANEL_PASSWORD" -out /tmp/backup.enc 2>/dev/null || return
-  rm -rf /tmp/data-push && mkdir /tmp/data-push && cp /tmp/backup.enc /tmp/data-push/
-  cd /tmp/data-push && git init -q && git add backup.enc && git -c user.email=backup@local -c user.name=backup commit -qm backup && git push -qf "https://x-access-token:${GITHUB_TOKEN}@github.com/sghchgfxvju/tg-persona-data.git" HEAD:main 2>/dev/null
+  rm -rf /tmp/data-push && git clone -q --depth 1 "https://x-access-token:${GITHUB_TOKEN}@github.com/sghchgfxvju/tg-persona-data.git" /tmp/data-push 2>/dev/null || mkdir -p /tmp/data-push
+  cd /tmp/data-push && [ -f backup.enc ] && cp backup.enc backup.prev.enc; cp /tmp/backup.enc . && rm -rf .git && git init -q && git add backup.enc backup.prev.enc 2>/dev/null; git add backup.enc && git -c user.email=backup@local -c user.name=backup commit -qm backup && git push -qf "https://x-access-token:${GITHUB_TOKEN}@github.com/sghchgfxvju/tg-persona-data.git" HEAD:main 2>/dev/null
 }
 sleep 20; backup
 while true; do sleep 120; backup; done
