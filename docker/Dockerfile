@@ -24,7 +24,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements-base.txt /opt/requirements-base.txt
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir -r /opt/requirements-base.txt
+    && /opt/venv/bin/pip install --no-cache-dir -r /opt/requirements-base.txt \
+    && /opt/venv/bin/pip install --no-cache-dir playwright==1.66
 
 COPY . /app
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
