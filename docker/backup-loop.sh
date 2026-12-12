@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
-while true; do
-  sleep 300
-  [ -n "${GITHUB_TOKEN:-}" ] || continue
-  cd /tmp && rm -rf data-backup && mkdir data-backup
-  tar czf - -C /app data --exclude=data/venv --exclude=data/tools 2>/dev/null | openssl enc -aes-256-cbc -salt -pbkdf2 -pass pass:"$PANEL_PASSWORD" -out data-backup/backup.enc 2>/dev/null || continue
-  cd data-backup && git init -q && git add backup.enc && git -c user.email=backup@local -c user.name=backup commit -qm backup && git push -qf "https://x-access-token:${GITHUB_TOKEN}@github.com/sghchgfxvju/tg-persona-data.git" HEAD:main 2>/dev/null
-done
+backup() {
+  [ -n "${GITHUB_TOKEN:-}" ] || return
+  cd /tmp && rm -rf data-backup && mkdir -p data-backup/data
+  cp -a /app/data/. data-backup/data/ 2>/dev/null
+  rm -rf data-backup/data/venv data-backup/data/tools
+  python3 - <<'PYEOF'
+import sqlite3, glob
+for db in glob.glob('/tmp/data-backup/data/**/*.db', recursive=True):
+    try:
+        src=sqlite3.connect(db); dst=sqlite3.connect(db+'.bak'); src.backup(dst); dst.close(); src.close()
+        import os; os.replace(db+'.bak', db)
+    except Exception: pass
+PYEOF
+  tar czf - -C /tmp/data-backup data 2>/dev/null | openssl enc -aes-256-cbc -salt -pbkdf2 -pass pass:"$PANEL_PASSWORD" -out /tmp/backup.enc 2>/dev/null || return
+  rm -rf /tmp/data-push && mkdir /tmp/data-push && cp /tmp/backup.enc /tmp/data-push/
+  cd /tmp/data-push && git init -q && git add backup.enc && git -c user.email=backup@local -c user.name=backup commit -qm backup && git push -qf "https://x-access-token:${GITHUB_TOKEN}@github.com/sghchgfxvju/tg-persona-data.git" HEAD:main 2>/dev/null
+}
+sleep 20; backup
+while true; do sleep 120; backup; done
