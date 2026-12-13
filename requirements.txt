@@ -10,5 +10,5 @@ ddddocr>=1.4.11
 cryptography>=42.0
 regex>=2024.0.0
 python-socks[asyncio]>=2.4
-playwright>=1.40
+playwright==1.49.0
 websockets>=12
