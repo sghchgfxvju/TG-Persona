@@ -3687,11 +3687,11 @@ async def run_browser(url, target, proxy, log, shot_dir=None, state=None, refres
     if not chrome:
         raise RuntimeError("没有检测到官方 Chrome，MiniApp 签到需要它：点「装 Chrome」，"
                            "或手动装 google-chrome-stable")
-    profile = browser_profile(target)
+    profile = browser_profile(target); profile["screen_width"] = 800; profile["screen_height"] = 600; profile["viewport_width"] = 800; profile["viewport_height"] = 600
     timezone_name = str(timezone_name or "Asia/Shanghai")
     xs = max(200, int(round(profile["screen_width"] * profile["device_scale_factor"])))
     ys = max(200, int(round(profile["screen_height"] * profile["device_scale_factor"])))
-    display = ensure_display(xs, ys)
+    display = None  # 降内存：关 Xvfb 有头(xs, ys)
     headless = not bool(display)
     proxy_cfg = _proxy_of(proxy)
     log("环境：%s，浏览器 %s" % ("有头 + Xvfb" if display else "无头（没有 Xvfb）",
@@ -3799,7 +3799,7 @@ async def _run_browser_session(pw, chrome, display, headless, url, target, proxy
             "--window-position=0,0",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
-            "--disable-background-timer-throttling", "--no-zygote",
+            "--disable-background-timer-throttling", "--no-zygote", "--renderer-process-limit=1", "--process-per-site", "--js-flags=--max-old-space-size=128", "--disable-gpu", "--mute-audio",
         ] + LANG_ARGS + GL_ARGS,
     )
     # 每个任务独立设置 UA、screen、viewport、移动端/触摸和 DPR；timezone 统一跟随面板。
