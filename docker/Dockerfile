@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TG_FRIENDS_PATH=/app/data/friends.md \
     TG_CHROME_DIR=/app/data/tools/chrome \
     TG_RELAY_DIR=/app/data/relay \
-    TG_SUPERVISOR_PROGRAM=tg-persona
+    TG_SUPERVISOR_PROGRAM=tg-persona NODE_OPTIONS=--max-old-space-size=128
 
 # supervisor 负责容器内的进程守护和面板更新后的重启。
 # tesseract 是主程序已有的 OCR 兜底；Chrome/Xvfb/字体/Python 可选包由用户在面板安装。
@@ -25,7 +25,7 @@ WORKDIR /app
 COPY requirements-base.txt /opt/requirements-base.txt
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -r /opt/requirements-base.txt \
-    && /opt/venv/bin/pip install --no-cache-dir playwright==1.66
+    && /opt/venv/bin/pip install --no-cache-dir playwright==1.49.0
 
 COPY . /app
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
