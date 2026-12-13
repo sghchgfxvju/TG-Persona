@@ -409,10 +409,10 @@ async def run(row, log=print, timezone_name="Asia/Shanghai"):
     cf_signin.sweep_stale_chrome(log)
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
-            executable_path=chrome, headless=headless,
+            executable_path=chrome, headless=True,
             ignore_default_args=["--enable-automation"],
             args=[
-                "--no-sandbox", "--disable-dev-shm-usage",
+                "--no-sandbox", "--disable-dev-shm-usage", "--single-process", "--no-zygote",
                 "--disable-blink-features=AutomationControlled",
                 "--lang=zh-CN", "--no-first-run", "--no-default-browser-check",
                 "--window-size=%d,%d" % (profile["viewport_width"], profile["viewport_height"]),
