@@ -419,7 +419,7 @@ async def run(row, log=print, timezone_name="Asia/Shanghai"):
                 "--window-position=0,0",
                 "--disable-backgrounding-occluded-windows",
                 "--disable-renderer-backgrounding",
-                "--disable-background-timer-throttling",
+                "--disable-background-timer-throttling",                     "--disable-gpu", "--disable-extensions",                     "--disable-software-rasterizer",                     "--renderer-process-limit=1",                     "--js-flags=--max-old-space-size=128",
             ] + cf_signin.LANG_ARGS + cf_signin.GL_ARGS,
         )
         viewport = profile["viewport"] or {
