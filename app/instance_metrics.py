@@ -78,13 +78,13 @@ def _memory():
         parts = raw.strip().split()
         if parts and parts[0].isdigit():
             values[key] = int(parts[0]) * 1024
-    total = values.get("MemTotal", 0)
+    total = values.get("MemTotal", 0); _cg = _read_text("/sys/fs/cgroup/memory.max").strip(); total = int(_cg) if _cg.isdigit() and 0 < int(_cg) < total else total  # 容器限额优先于宿主机
     available = values.get("MemAvailable")
     if available is None:
         available = (values.get("MemFree", 0) + values.get("Buffers", 0)
                      + values.get("Cached", 0) + values.get("SReclaimable", 0)
                      - values.get("Shmem", 0))
-    available = max(0, min(total, available))
+    available = max(0, min(total, available)); _cur = _read_text("/sys/fs/cgroup/memory.current").strip(); available = max(0, total - int(_cur)) if _cur.isdigit() and total else available
     swap_total = values.get("SwapTotal", 0)
     swap_free = values.get("SwapFree", 0)
     return {
