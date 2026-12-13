@@ -3799,7 +3799,7 @@ async def _run_browser_session(pw, chrome, display, headless, url, target, proxy
             "--window-position=0,0",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
-            "--disable-background-timer-throttling", "--single-process", "--no-zygote",
+            "--disable-background-timer-throttling", "--no-zygote",
         ] + LANG_ARGS + GL_ARGS,
     )
     # 每个任务独立设置 UA、screen、viewport、移动端/触摸和 DPR；timezone 统一跟随面板。
