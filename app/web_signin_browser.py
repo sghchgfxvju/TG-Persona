@@ -398,7 +398,7 @@ async def run(row, log=print, timezone_name="Asia/Shanghai"):
     timezone_name = str(timezone_name or "Asia/Shanghai")
     xs = max(200, int(round(profile["screen_width"] * profile["device_scale_factor"])))
     ys = max(200, int(round(profile["screen_height"] * profile["device_scale_factor"])))
-    display = cf_signin.ensure_display(xs, ys)
+    display = None  # 降内存：关 Xvfb 有头
     headless = not bool(display)
     target = _target(row, steps)
     browser_url = str(row.get("browser_url") or "").strip() or site
@@ -412,7 +412,7 @@ async def run(row, log=print, timezone_name="Asia/Shanghai"):
             executable_path=chrome, headless=True,
             ignore_default_args=["--enable-automation"],
             args=[
-                "--no-sandbox", "--disable-dev-shm-usage", "--no-zygote",
+                "--no-sandbox", "--disable-dev-shm-usage", "--no-zygote", "--renderer-process-limit=1", "--process-per-site", "--js-flags=--max-old-space-size=128", "--mute-audio",
                 "--disable-blink-features=AutomationControlled",
                 "--lang=zh-CN", "--no-first-run", "--no-default-browser-check",
                 "--window-size=%d,%d" % (profile["viewport_width"], profile["viewport_height"]),
