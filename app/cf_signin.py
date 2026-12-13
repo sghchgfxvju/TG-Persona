@@ -3785,7 +3785,7 @@ async def _run_browser_session(pw, chrome, display, headless, url, target, proxy
     window_width = profile["viewport_width"] if profile["viewport_mode"] == "on" else profile["screen_width"]
     window_height = profile["viewport_height"] if profile["viewport_mode"] == "on" else profile["screen_height"]
     browser = await pw.chromium.launch(
-        # 不指定 executable_path：用 Playwright 自带 Chromium（官方 Chrome 致 driver 崩溃）
+        executable_path=chrome,
         headless=True,
         ignore_default_args=["--enable-automation"],
         args=[
