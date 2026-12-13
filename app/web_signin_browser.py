@@ -412,7 +412,7 @@ async def run(row, log=print, timezone_name="Asia/Shanghai"):
             executable_path=chrome, headless=True,
             ignore_default_args=["--enable-automation"],
             args=[
-                "--no-sandbox", "--disable-dev-shm-usage", "--single-process", "--no-zygote",
+                "--no-sandbox", "--disable-dev-shm-usage", "--no-zygote",
                 "--disable-blink-features=AutomationControlled",
                 "--lang=zh-CN", "--no-first-run", "--no-default-browser-check",
                 "--window-size=%d,%d" % (profile["viewport_width"], profile["viewport_height"]),
