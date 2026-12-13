@@ -3756,7 +3756,7 @@ async def _run_browser_session(pw, chrome, display, headless, url, target, proxy
     # --proxy-server 带不了账号密码，带认证的 HTTP 节点只能走 Playwright 的代理通道
     if control_mode(target) == "ai":
         log("AI 操控模式：跳过脚本原生 Turnstile 阶段，改由 Playwright + AI 点击")
-    if display and not signed_proxy and has_cf and control_mode(target) != "ai":
+    if False and display and not signed_proxy and has_cf and control_mode(target) != "ai":
         native_deadline = time.monotonic() + CF_NATIVE_TIMEOUT
         _set_phase(state, "原生 Chrome 验证", log)
         log("阶段预算：原生 Chrome 最多 %d 秒" % CF_NATIVE_TIMEOUT)
