@@ -47,5 +47,7 @@ if [ ! -e /app/data/friends.md ]; then
 fi
 
 /app/docker/restore.sh || true
+mkdir -p /app/data/relay/bin
+[ -x /app/data/relay/bin/xray ] || cp /opt/relay/bin/xray /app/data/relay/bin/xray 2>/dev/null || true
 nohup /app/docker/backup-loop.sh >/dev/null 2>&1 &
 exec "$@"

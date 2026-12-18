@@ -27,6 +27,11 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -r /opt/requirements-base.txt \
     && /opt/venv/bin/pip install --no-cache-dir playwright==1.49.0
 
+RUN mkdir -p /opt/relay/bin \
+    && curl -fsSL -o /tmp/xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip \
+    && python3 -c "import zipfile; zipfile.ZipFile('/tmp/xray.zip').extract('xray','/opt/relay/bin')" \
+    && chmod +x /opt/relay/bin/xray && rm -f /tmp/xray.zip
+
 COPY . /app
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
 RUN chmod +x /app/docker/entrypoint.sh /app/docker/backup-loop.sh /app/docker/restore.sh \
