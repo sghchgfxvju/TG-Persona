@@ -8159,6 +8159,9 @@ def extract_code(text):
     value = str(text or "")
     if _is_code_used_notice(value):
         return ""
+    packet = re.search(r"红包ID[:：]\s*#?(\d+)", value)
+    if packet:
+        return packet.group(1)
     for match in re.finditer(r"[A-Za-z0-9_-]{5,}", value):
         code = match.group(0)
         if not _code_is_masked(code, value):
