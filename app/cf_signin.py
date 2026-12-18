@@ -3959,7 +3959,7 @@ async def run_browser(url, target, proxy, log, shot_dir=None, state=None, refres
     if not chrome:
         raise RuntimeError("没有检测到官方 Chrome，MiniApp 签到需要它：点「装 Chrome」，"
                            "或手动装 google-chrome-stable")
-    profile = browser_profile(target); profile["screen_width"] = 800; profile["screen_height"] = 600; profile["viewport_width"] = 800; profile["viewport_height"] = 600
+    profile = browser_profile(target)
     timezone_name = str(timezone_name or "Asia/Shanghai")
     xs = max(200, int(round(profile["screen_width"] * profile["device_scale_factor"])))
     ys = max(200, int(round(profile["screen_height"] * profile["device_scale_factor"])))
@@ -3972,7 +3972,7 @@ async def run_browser(url, target, proxy, log, shot_dir=None, state=None, refres
         if proxy_label:
             expected["proxy_label"] = str(proxy_label)[:40]
     reset_cursor((xs, ys))
-    display = None  # 降内存：关 Xvfb，强制无头
+    display = ensure_display(xs, ys)  # 有头 Xvfb：Turnstile 对无头敏感
     headless = not bool(display)
     proxy_cfg = _proxy_of(proxy)
     log("环境：%s，浏览器 %s" % ("有头 + Xvfb" if display else "无头（没有 Xvfb）",
