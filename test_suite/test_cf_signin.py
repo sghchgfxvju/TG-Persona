@@ -14,6 +14,17 @@ from app.account_runtime import get_runtime, use_runtime
 from test_backend import load_backend
 
 
+class CfBlockPageTests(unittest.TestCase):
+    def test_waf_block_page_detected(self):
+        self.assertTrue(cf_signin._is_cf_block_page(
+            "访问已被拦截 您的访问已被 mambo-hachimi.bilibili.uk 的管理员拦截"))
+        self.assertTrue(cf_signin._is_cf_block_page("Attention Required! Sorry, you have been blocked"))
+
+    def test_normal_sign_page_not_block(self):
+        self.assertFalse(cf_signin._is_cf_block_page("积分余额 47.99 STARRY 立即签到"))
+        self.assertFalse(cf_signin._is_cf_block_page(""))
+
+
 class CfReturnUrlTests(unittest.TestCase):
     def test_userpic_in_photo_is_not_return_url(self):
         body = json.dumps({

@@ -2397,6 +2397,16 @@ def _is_loading_page(text):
     return any(hint in str(text or "") for hint in PAGE_LOADING_HINTS)
 
 
+CF_BLOCK_HINTS = ("访问已被拦截", "Attention Required", "Sorry, you have been blocked",
+                  "您已被禁止访问", "you have been blocked")
+
+
+def _is_cf_block_page(text):
+    """Cloudflare WAF 直接拦截出口 IP 的页面：站点内容根本没加载，换节点才有用。"""
+    body = str(text or "")
+    return any(hint in body for hint in CF_BLOCK_HINTS)
+
+
 async def _wait_for_sign_area(page, target, log, timeout=30):
     """等签到按钮/结果真正渲染出来；加载页绝不能当成“没有按钮”。"""
     if not callable(getattr(page, "locator", None)):
@@ -2409,6 +2419,8 @@ async def _wait_for_sign_area(page, target, log, timeout=30):
         text = await _page_text(page)
         if _hit_success(text, target):
             return text
+        if _is_cf_block_page(text):
+            raise RuntimeError("出口 IP 被 Cloudflare 拦截（访问已被拦截），需换节点重试")
         loading = _is_loading_page(text)
         if loading and not loading_noted:
             loading_noted = True
@@ -3700,6 +3712,10 @@ async def _drive_page(page, url, target, log, shot_dir, shots, navigate=True,
         except Exception as error:  # noqa: BLE001
             text = await _page_text(page)
             log("第 %d 次流程没走通：%s" % (attempt, str(error)[:100]))
+            if _is_cf_block_page(text) or "被 Cloudflare 拦截" in str(error):
+                # 同一个出口 IP 被 WAF 拦了，原地重载多少次都一样；
+                # 立刻失败，让上层自动换节点（或人工换出口）再试。
+                raise RuntimeError("出口 IP 被 Cloudflare 拦截（访问已被拦截），需换节点重试") from error
             if deadline is not None and _budget_left(deadline) <= 1:
                 raise TimeoutError("阶段预算用完（卡在%s）" % phase) from error
             if attempt == 3:
