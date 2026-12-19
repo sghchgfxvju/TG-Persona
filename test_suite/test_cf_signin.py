@@ -592,7 +592,8 @@ class CfAutoNodeTests(unittest.TestCase):
                  {'id': 'jp2', 'name': '日本-09'}]
         now = 1_000_000.0
         ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', {}, now)
-        self.assertEqual([node['id'] for node in ordered], ['jp2', 'jp1', 'hk'])
+        # 记住的日本节点之后先轮香港，再回日本，别几次尝试全耗在同一地区
+        self.assertEqual([node['id'] for node in ordered], ['jp2', 'hk', 'jp1'])
         self.assertEqual(skipped, 0)
         bad = {'jp2': now - 60, 'hk': now - 60, 'jp1': now - 7 * 3600}
         ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', bad, now)
@@ -600,7 +601,17 @@ class CfAutoNodeTests(unittest.TestCase):
         self.assertEqual(skipped, 2)
         all_bad = {node['id']: now - 60 for node in nodes}
         ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', all_bad, now)
-        self.assertEqual([node['id'] for node in ordered], ['jp2', 'jp1', 'hk'])  # 全坏则忽略标记
+        self.assertEqual([node['id'] for node in ordered], ['jp2', 'hk', 'jp1'])  # 全坏则忽略标记
+        self.assertEqual(skipped, 0)
+
+    def test_order_rotates_regions_for_attempts(self):
+        # 池里日本占多数时，排前面的几次尝试也要轮到别的地区
+        nodes = [{'id': 'jp%d' % i, 'name': '日本-%02d' % i} for i in range(1, 6)]
+        nodes += [{'id': 'hk1', 'name': '香港-01'}, {'id': 'tw1', 'name': '台湾-01'},
+                  {'id': 'sg1', 'name': '新加坡-01'}]
+        ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, '', {}, 1_000_000.0)
+        self.assertEqual([node['id'] for node in ordered[:4]],
+                         ['jp1', 'hk1', 'tw1', 'sg1'])
         self.assertEqual(skipped, 0)
 
 

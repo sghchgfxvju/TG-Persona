@@ -18633,14 +18633,35 @@ def _cf_auto_merge_pool(existing, candidates, cap=CF_AUTO_MAX_NODES, prune_stale
 
 
 def _cf_auto_order_nodes(nodes, remembered_id="", bad=None, now=None):
-    """测活顺序：上次成功节点最先，其余地区优先；6 小时内失败过的跳过，
-    全被跳过时忽略坏标记（总比没节点强）。返回 (顺序列表, 跳过个数)。"""
+    """测活/实签顺序：上次成功节点最先，其余按地区轮换（日本→香港→台湾→…，
+    有记住节点时从它的下一个地区接着轮），免得几次尝试全耗在同一地区、
+    Turnstile 对该地区 IP 信誉差时一次别的地区都轮不上（v2.9.49 实测：
+    池里有多地区节点，3 次尝试却全是日本）。同地区保持节点池顺序。
+    6 小时内失败过的跳过，全被跳过时忽略坏标记（总比没节点强）。
+    返回 (顺序列表, 跳过个数)。"""
     now = time.time() if now is None else now
     bad = bad or {}
-    indexed = list(enumerate(nodes or []))
-    indexed.sort(key=lambda pair: (0 if str(pair[1].get("id") or "") == remembered_id else 1,
-                                   _cf_auto_region_rank(pair[1].get("name")), pair[0]))
-    ordered = [node for _, node in indexed]
+    nodes = list(nodes or [])
+    remembered = next((node for node in nodes
+                       if str(node.get("id") or "") == remembered_id), None)
+    by_region = {}
+    for node in nodes:
+        if node is remembered:
+            continue
+        by_region.setdefault(_cf_auto_region_rank(node.get("name")), []).append(node)
+    ranks = sorted(by_region)
+    if remembered is not None and ranks:
+        start_rank = _cf_auto_region_rank(remembered.get("name"))
+        ranks = [rank for rank in ranks if rank > start_rank] + \
+                [rank for rank in ranks if rank <= start_rank]
+    ordered = [remembered] if remembered is not None else []
+    round_no = 0
+    while len(ordered) < len(nodes):
+        for rank in ranks:
+            group = by_region[rank]
+            if round_no < len(group):
+                ordered.append(group[round_no])
+        round_no += 1
     fresh = [node for node in ordered
              if now - float(bad.get(str(node.get("id") or ""), 0) or 0) >= CF_AUTO_BAD_TTL]
     if fresh:
