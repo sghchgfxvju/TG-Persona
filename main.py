@@ -18526,10 +18526,10 @@ def _cf_proxy_label(node):
 
 # ---- CF 出口自动选择：签到前从订阅候选里测速挑可用节点，失败自动换 ----
 # 只作用于 CF 签到浏览器：不动全局出口 proxy_active，也不影响 Telegram 和别的任务。
-CF_AUTO_MAX_NODES = 8        # 自动节点池总数上限（含已有 Pro 节点）
+CF_AUTO_MAX_NODES = 12       # 自动节点池总数上限（含已有 Pro 节点，多地区轮换进池）
 CF_AUTO_BAD_TTL = 6 * 3600   # 失败节点 6 小时内跳过
 CF_AUTO_TEST_TIMEOUT = 8     # 单个节点测活上限（秒）
-CF_AUTO_ATTEMPT_TIMEOUT = 170  # auto 模式单次浏览器尝试上限；两次尝试 + 测活不超看门狗 450 秒
+CF_AUTO_ATTEMPT_TIMEOUT = 140  # auto 模式单次浏览器尝试上限；三次尝试 + 测活不超看门狗 450 秒
 _CF_AUTO_REGIONS = (
     ("日本", "东京", "大阪", "tokyo", "osaka", "japan"),
     ("香港", "hong kong", "hongkong"),
@@ -18579,7 +18579,19 @@ def _cf_auto_sort_candidates(candidates, flavor=""):
         seen.add(link)
         picked.append((index, item))
     picked.sort(key=lambda pair: (_cf_auto_region_rank(pair[1].get("name")), pair[0]))
-    return [item for _, item in picked]
+    # 按地区轮换排：日本>香港>台湾>…各取一个再下一轮，节点池里多地区都有，
+    # Turnstile 对某地区 IP 信誉差时还有别的地区可换（全日本池实测卡验证）。
+    by_region = {}
+    for pair in picked:
+        by_region.setdefault(_cf_auto_region_rank(pair[1].get("name")), []).append(pair)
+    ordered, round_no = [], 0
+    while len(ordered) < len(picked):
+        for rank in sorted(by_region):
+            group = by_region[rank]
+            if round_no < len(group):
+                ordered.append(group[round_no][1])
+        round_no += 1
+    return ordered
 
 
 def _cf_auto_node_id(link):
@@ -18753,10 +18765,12 @@ async def _cf_auto_prepare_pool(emit):
     return pool
 
 
-def _cf_auto_fallback_node(ordered, attempt):
+def _cf_auto_fallback_node(ordered, attempt, tried_ids=()):
     """测活全军覆没时的兜底候选：测活可能误判（目标站/端口问题），
-    浏览器实签才是真测。第 1 次用排第一的，第 2 次用排第二的。"""
-    nodes = [node for node in (ordered or []) if int(node.get("local_port") or 0)]
+    浏览器实签才是真测。按顺序取没试过的，绝不重复试同一个节点。"""
+    tried = {str(item) for item in tried_ids or ()}
+    nodes = [node for node in (ordered or [])
+             if int(node.get("local_port") or 0) and str(node.get("id") or "") not in tried]
     if not nodes:
         return None
     return nodes[min(max(int(attempt), 1) - 1, len(nodes) - 1)]
@@ -19173,12 +19187,13 @@ async def _cf_run_worker(target, dry, emit, runtime, job):
                         emit("自动选择：跳过 %d 个 6 小时内失败过的节点" % skipped)
                     index = 0
                     result = None
-                    for attempt in (1, 2):
+                    tried_ids = set()
+                    for attempt in (1, 2, 3):
                         node, index = await _cf_auto_next_ok(ordered, index, emit)
                         if node is None:
                             # 测活全失败不直接放弃：测活可能误判，拿排前面的
                             # 节点用浏览器实签兜底（被 WAF 拦会快速失败换下一个）。
-                            node = _cf_auto_fallback_node(ordered, attempt)
+                            node = _cf_auto_fallback_node(ordered, attempt, tried_ids)
                             if node is None:
                                 if result is None:
                                     raise ValueError(
@@ -19191,6 +19206,7 @@ async def _cf_run_worker(target, dry, emit, runtime, job):
                         proxy = {"id": "pro:" + node["id"], "name": node["name"], "type": "socks5",
                                  "host": "127.0.0.1", "port": int(node["local_port"]),
                                  "user": "", "pass": ""}
+                        tried_ids.add(str(node["id"]))
                         proxy_label = "自动选择 · " + node["name"]
                         emit("CF 出口：%s（第 %d 次尝试，只作用于本次签到浏览器；"
                              "其他功能仍按账号/全局出口）" % (proxy_label, attempt))

@@ -550,7 +550,7 @@ class CfAutoNodeTests(unittest.TestCase):
         ]
         picked = self.b['_cf_auto_sort_candidates'](candidates, 'xray')
         self.assertEqual([item['name'] for item in picked],
-                         ['日本-03', '日本-06', '香港-01', '台湾-01', '美国-01'])
+                         ['日本-03', '香港-01', '台湾-01', '美国-01', '日本-06'])
 
     def test_region_rank_codes_do_not_false_positive(self):
         rank = self.b['_cf_auto_region_rank']
@@ -571,14 +571,14 @@ class CfAutoNodeTests(unittest.TestCase):
         candidates += [self._cand('日本-%02d' % i, 'vless://u@jp%d.example.com:443#jp%d' % (i, i))
                        for i in range(1, 11)]
         merged, added = self.b['_cf_auto_merge_pool'](existing, candidates, prune_stale=True)
-        self.assertEqual(len(merged), 8)
-        self.assertEqual(added, 7)
+        self.assertEqual(len(merged), 11)
+        self.assertEqual(added, 10)
         self.assertEqual(merged[0]['id'], 'manual1')  # 手动节点保留
         self.assertNotIn('auto-stale', [node['id'] for node in merged])  # 失效 auto 节点清掉
         self.assertTrue(all(node['id'].startswith('auto-') for node in merged[1:]))
         # 确定性 id：同一链接再合并一次不重复加
         merged2, added2 = self.b['_cf_auto_merge_pool'](merged, candidates, prune_stale=True)
-        self.assertEqual((len(merged2), added2), (8, 0))
+        self.assertEqual((len(merged2), added2), (11, 0))
 
     def test_merge_pool_keeps_protected_auto_node(self):
         existing = [{'id': 'auto-keep', 'name': '日本-01',
