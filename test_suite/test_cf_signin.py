@@ -455,8 +455,133 @@ class CfProxyTests(unittest.TestCase):
         self.assertEqual(payload['choice'], 'account')
         self.assertTrue(payload['valid'])
         ids = [item['id'] for item in payload['options']]
-        self.assertEqual(ids, ['account', 'direct', 'n1', 'n2'])
+        self.assertEqual(ids, ['account', 'direct', 'auto', 'n1', 'n2'])
         self.assertNotIn('pass', json.dumps(payload))
+
+    PRO_NODES = [
+        {'id': 'p1', 'name': '日本-44', 'local_port': 21001,
+         'link': 'vless://11111111-1111-1111-1111-111111111111@jp44.example.com:443'
+                 '?security=tls&type=tcp&sni=jp44.example.com#jp44'},
+        {'id': 'p2', 'name': '日本-09', 'local_port': 21002,
+         'link': 'vless://22222222-2222-2222-2222-222222222222@jp09.example.com:443'
+                 '?security=tls&type=tcp&sni=jp09.example.com#jp09'},
+    ]
+
+    def _set_pro_nodes(self):
+        self.b['set_setting']('proxy_pro_nodes', json.dumps(self.PRO_NODES, ensure_ascii=False))
+
+    def test_auto_choice_can_be_saved_and_labelled(self):
+        self._set_pro_nodes()
+        payload = asyncio.run(self.b['cf_proxy_save']({'id': 'auto'}))
+        self.assertEqual(payload['choice'], 'auto')
+        self.assertTrue(payload['valid'])
+        self.assertIn('自动选择', payload['label'])
+        self.b['set_setting']('proxy_cf_auto_node', 'p2')
+        self.assertEqual(self.b['_cf_proxy_payload']()['label'], '自动选择 · 日本-09')
+
+    def test_auto_uses_remembered_pro_node_without_touching_global(self):
+        self._set_pro_nodes()
+        self.b['set_setting']('proxy_cf_node', 'auto')
+        self.b['set_setting']('proxy_cf_auto_node', 'p2')
+        with patch.dict(self.b, {'proxy_pro_running': lambda: True}):
+            node, label = self.b['cf_proxy_for_run']('a1')
+        self.assertEqual(node['id'], 'pro:p2')
+        self.assertEqual(node['port'], 21002)
+        self.assertEqual(label, '自动选择 · 日本-09')
+        self.assertEqual(self.b['proxy_active_id'](), 'n1')  # 全局出口没被改
+
+    def test_auto_without_remembered_uses_first_pro_node(self):
+        self._set_pro_nodes()
+        self.b['set_setting']('proxy_cf_node', 'auto')
+        with patch.dict(self.b, {'proxy_pro_running': lambda: True}):
+            node, label = self.b['cf_proxy_for_run']('a1')
+        self.assertEqual(node['id'], 'pro:p1')
+        self.assertEqual(label, '自动选择 · 日本-44')
+
+    def test_auto_without_any_pro_node_fails_loudly(self):
+        self.b['set_setting']('proxy_cf_node', 'auto')
+        with self.assertRaises(ValueError):
+            self.b['cf_proxy_for_run']('a1')
+
+
+class CfAutoNodeTests(unittest.TestCase):
+    """自动选择纯逻辑：候选筛选排序、节点池合并、测活顺序与坏节点跳过。"""
+
+    def setUp(self):
+        self.b = load_backend()
+        self.addCleanup(self.b['conn'].close)
+
+    @staticmethod
+    def _cand(name, link, protocol='vless', supported=True):
+        return {'name': name, 'link': link, 'protocol': protocol, 'supported': supported}
+
+    def test_candidates_filtered_and_region_sorted(self):
+        candidates = [
+            self._cand('美国-01', 'vless://u@us.example.com:443#us'),
+            self._cand('日本-01.X', 'vless://u@jp1.example.com:443#jp1x'),
+            self._cand('日本-02', 'vless://u@jp2.example.com:443?type=xhttp#jp2'),
+            self._cand('香港-01', 'vless://u@hk.example.com:443#hk'),
+            self._cand('日本-03', 'vless://u@jp3.example.com:443#jp3'),
+            self._cand('日本-06', 'vless://u@jp6.example.com:443#jp6'),
+            self._cand('台湾-01', 'vless://u@tw.example.com:443#tw'),
+            self._cand('日本-04', 'vless://u@jp4.example.com:443#jp4', supported=False),
+            self._cand('日本-05', 'hysteria2://u@jp5.example.com:443#jp5', protocol='hysteria2'),
+            self._cand('日本-03-重复', 'vless://u@jp3.example.com:443#jp3'),
+        ]
+        picked = self.b['_cf_auto_sort_candidates'](candidates, 'xray')
+        self.assertEqual([item['name'] for item in picked],
+                         ['日本-03', '日本-06', '香港-01', '台湾-01', '美国-01'])
+
+    def test_region_rank_codes_do_not_false_positive(self):
+        rank = self.b['_cf_auto_region_rank']
+        self.assertEqual(rank('JP-01'), 0)
+        self.assertEqual(rank('东京-02'), 0)
+        self.assertEqual(rank('US West'), 5)
+        self.assertGreater(rank('Australia-01'), 5)
+        self.assertGreater(rank('俄罗斯-01'), 5)
+
+    def test_merge_pool_caps_prunes_stale_and_dedupes(self):
+        existing = [
+            {'id': 'manual1', 'name': '日本-44', 'link': 'vless://u@old.example.com:443#old',
+             'local_port': 21001},
+            {'id': 'auto-stale', 'name': '日本-99', 'link': 'vless://u@stale.example.com:443#stale',
+             'local_port': 21002},
+        ]
+        candidates = [self._cand('日本-44同链', 'vless://u@old.example.com:443#old')]
+        candidates += [self._cand('日本-%02d' % i, 'vless://u@jp%d.example.com:443#jp%d' % (i, i))
+                       for i in range(1, 11)]
+        merged, added = self.b['_cf_auto_merge_pool'](existing, candidates, prune_stale=True)
+        self.assertEqual(len(merged), 8)
+        self.assertEqual(added, 7)
+        self.assertEqual(merged[0]['id'], 'manual1')  # 手动节点保留
+        self.assertNotIn('auto-stale', [node['id'] for node in merged])  # 失效 auto 节点清掉
+        self.assertTrue(all(node['id'].startswith('auto-') for node in merged[1:]))
+        # 确定性 id：同一链接再合并一次不重复加
+        merged2, added2 = self.b['_cf_auto_merge_pool'](merged, candidates, prune_stale=True)
+        self.assertEqual((len(merged2), added2), (8, 0))
+
+    def test_merge_pool_keeps_protected_auto_node(self):
+        existing = [{'id': 'auto-keep', 'name': '日本-01',
+                     'link': 'vless://u@gone.example.com:443#gone', 'local_port': 21001}]
+        merged, _ = self.b['_cf_auto_merge_pool'](
+            existing, [], prune_stale=True, keep_ids={'auto-keep'})
+        self.assertEqual([node['id'] for node in merged], ['auto-keep'])
+
+    def test_order_remembered_first_and_bad_skipped(self):
+        nodes = [{'id': 'hk', 'name': '香港-01'}, {'id': 'jp1', 'name': '日本-01'},
+                 {'id': 'jp2', 'name': '日本-09'}]
+        now = 1_000_000.0
+        ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', {}, now)
+        self.assertEqual([node['id'] for node in ordered], ['jp2', 'jp1', 'hk'])
+        self.assertEqual(skipped, 0)
+        bad = {'jp2': now - 60, 'hk': now - 60, 'jp1': now - 7 * 3600}
+        ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', bad, now)
+        self.assertEqual([node['id'] for node in ordered], ['jp1'])  # 6 小时内失败的跳过
+        self.assertEqual(skipped, 2)
+        all_bad = {node['id']: now - 60 for node in nodes}
+        ordered, skipped = self.b['_cf_auto_order_nodes'](nodes, 'jp2', all_bad, now)
+        self.assertEqual([node['id'] for node in ordered], ['jp2', 'jp1', 'hk'])  # 全坏则忽略标记
+        self.assertEqual(skipped, 0)
 
 
 class Socks5BridgeTests(unittest.TestCase):

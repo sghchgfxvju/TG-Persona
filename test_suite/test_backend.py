@@ -101,6 +101,8 @@ def load_backend():
                         'RL_WINDOW', 'RL_MAX', 'RL_BLOCK', 'CAPTCHA_AFTER', '_CAPTCHA_FONT', 'MAX_TEST_IMAGE', 'IMAGE_RECOGNIZE_MAX_TOKENS',
                         'CF_RETRY_GAP', 'CF_MAX_TRIES', 'CF_PREPARE_TIMEOUT', 'CF_RUN_TIMEOUT',
                         'CF_HARD_TIMEOUT', 'CF_QUEUE_WAIT', 'CF_QUEUE', 'CF_SHOT_RE',
+                        'CF_AUTO_MAX_NODES', 'CF_AUTO_BAD_TTL', 'CF_AUTO_TEST_TIMEOUT',
+                        'CF_AUTO_ATTEMPT_TIMEOUT', '_CF_AUTO_REGIONS', '_CF_AUTO_REGION_CODES',
                         '_AUTO_COLS', 'RETRY_BASE', 'GLOBAL_SETTING_KEYS', 'SETTING_KEYS', 'DEFAULTS', '_TZ_FALLBACK', '_failure_context', '_LOG_GROUPS',
                         'SIGNIN_MIN_RUN_BUDGET', 'SCRYPT_MAXMEM',
                         'AI_IDENTITY_GUARD', '_AI_IDENTITY_QUESTION_RE', '_AI_MODEL_IDENTITY_RE',

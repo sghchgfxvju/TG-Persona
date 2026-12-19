@@ -18500,7 +18500,8 @@ def _cf_last():
 
 
 def cf_proxy_choice():
-    """CF 签到浏览器的出口选择：account=跟随当前出口，direct=本机，其它=节点 id。"""
+    """CF 签到浏览器的出口选择：account=跟随当前出口，direct=本机，
+    auto=签到前测速自动选 Pro 节点，其它=节点 id。"""
     raw = (get_setting("proxy_cf_node", "account") or "account").strip()
     return raw or "account"
 
@@ -18511,6 +18512,258 @@ def _cf_proxy_label(node):
     return str(node.get("name") or node.get("host") or node.get("id") or "代理节点")[:40]
 
 
+# ---- CF 出口自动选择：签到前从订阅候选里测速挑可用节点，失败自动换 ----
+# 只作用于 CF 签到浏览器：不动全局出口 proxy_active，也不影响 Telegram 和别的任务。
+CF_AUTO_MAX_NODES = 8        # 自动节点池总数上限（含已有 Pro 节点）
+CF_AUTO_BAD_TTL = 6 * 3600   # 失败节点 6 小时内跳过
+CF_AUTO_TEST_TIMEOUT = 8     # 单个节点测活上限（秒）
+CF_AUTO_ATTEMPT_TIMEOUT = 170  # auto 模式单次浏览器尝试上限；两次尝试 + 测活不超看门狗 450 秒
+_CF_AUTO_REGIONS = (
+    ("日本", "东京", "大阪", "tokyo", "osaka", "japan"),
+    ("香港", "hong kong", "hongkong"),
+    ("台湾", "台灣", "台北", "taipei", "taiwan"),
+    ("新加坡", "singapore"),
+    ("韩国", "韓國", "首尔", "seoul", "korea"),
+    ("美国", "美國", "united states"),
+)
+_CF_AUTO_REGION_CODES = ("jp", "hk", "tw", "sg", "kr", "us")
+
+
+def _cf_auto_region_rank(name):
+    """地区优先序：日本>香港>台湾>新加坡>韩国>美国>其他。"""
+    text = str(name or "").lower()
+    for rank, words in enumerate(_CF_AUTO_REGIONS):
+        if any(word in text for word in words):
+            return rank
+        if re.search(r"(?<![a-z])%s(?![a-z])" % _CF_AUTO_REGION_CODES[rank], text):
+            return rank
+    return len(_CF_AUTO_REGIONS)
+
+
+def _cf_auto_is_xhttp(item):
+    """XHTTP 节点不要：名字以 .X 结尾，或链接/参数里带 type=xhttp。"""
+    item = item or {}
+    if str(item.get("name") or "").strip().lower().endswith(".x"):
+        return True
+    link = str(item.get("link") or "").lower()
+    params = str(item.get("params") or "").lower()
+    network = str(item.get("network") or "").lower()
+    return network == "xhttp" or "type=xhttp" in link or "type%3dxhttp" in link or "xhttp" in params
+
+
+def _cf_auto_sort_candidates(candidates, flavor=""):
+    """订阅候选筛选排序：只要当前内核能跑、非 XHTTP 的，按地区优先、同地区保持订阅顺序。"""
+    picked, seen = [], set()
+    for index, item in enumerate(candidates or []):
+        if not isinstance(item, dict):
+            continue
+        link = str(item.get("link") or "").strip()
+        if not link or link in seen or not item.get("supported"):
+            continue
+        if flavor and not proxy_kernel.protocol_supported(item.get("protocol"), flavor):
+            continue
+        if _cf_auto_is_xhttp(item):
+            continue
+        seen.add(link)
+        picked.append((index, item))
+    picked.sort(key=lambda pair: (_cf_auto_region_rank(pair[1].get("name")), pair[0]))
+    return [item for _, item in picked]
+
+
+def _cf_auto_node_id(link):
+    """自动补入节点的确定性 id：同一条链接永远同一个 id，不重复占池。"""
+    return "auto-" + hashlib.sha1(str(link).encode("utf-8")).hexdigest()[:10]
+
+
+def _cf_auto_merge_pool(existing, candidates, cap=CF_AUTO_MAX_NODES, prune_stale=False, keep_ids=()):
+    """把靠前候选补进 Pro 节点池（总数上限 cap）。手动节点永不删；
+    prune_stale 时清掉订阅里已不存在的旧 auto 节点，免得池子被失效节点占满、
+    新候选进不来；keep_ids 里的节点（全局/其它出口正用的）不清。"""
+    candidate_links = {str(c.get("link") or "") for c in candidates or []}
+    keep = {str(item) for item in keep_ids or ()}
+    merged, links, ids = [], set(), set()
+    for node in existing or []:
+        link = str(node.get("link") or "")
+        node_id = str(node.get("id") or "")
+        if (prune_stale and node_id.startswith("auto-") and node_id not in keep
+                and link not in candidate_links):
+            continue
+        merged.append({"id": node_id, "name": str(node.get("name") or "")[:40],
+                       "link": link, "local_port": int(node.get("local_port") or 0)})
+        links.add(link)
+        ids.add(node_id)
+    added = 0
+    for cand in candidates or []:
+        if len(merged) >= cap:
+            break
+        link = str(cand.get("link") or "").strip()
+        node_id = _cf_auto_node_id(link)
+        if not link or link in links or node_id in ids:
+            continue
+        merged.append({"id": node_id, "name": str(cand.get("name") or "自动节点")[:40],
+                       "link": link, "local_port": 0})
+        links.add(link)
+        ids.add(node_id)
+        added += 1
+    return merged, added
+
+
+def _cf_auto_order_nodes(nodes, remembered_id="", bad=None, now=None):
+    """测活顺序：上次成功节点最先，其余地区优先；6 小时内失败过的跳过，
+    全被跳过时忽略坏标记（总比没节点强）。返回 (顺序列表, 跳过个数)。"""
+    now = time.time() if now is None else now
+    bad = bad or {}
+    indexed = list(enumerate(nodes or []))
+    indexed.sort(key=lambda pair: (0 if str(pair[1].get("id") or "") == remembered_id else 1,
+                                   _cf_auto_region_rank(pair[1].get("name")), pair[0]))
+    ordered = [node for _, node in indexed]
+    fresh = [node for node in ordered
+             if now - float(bad.get(str(node.get("id") or ""), 0) or 0) >= CF_AUTO_BAD_TTL]
+    if fresh:
+        return fresh, len(ordered) - len(fresh)
+    return ordered, 0
+
+
+def _cf_auto_bad():
+    """坏节点标记：{节点 id: 失败时间戳}，存 setting proxy_cf_auto_bad。"""
+    try:
+        raw = json.loads(get_setting("proxy_cf_auto_bad", "") or "{}")
+    except Exception:  # noqa: BLE001
+        raw = {}
+    out = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            try:
+                out[str(key)[:32]] = float(value)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _cf_auto_save_bad(bad):
+    now = time.time()
+    keep = {key: value for key, value in (bad or {}).items() if now - value < CF_AUTO_BAD_TTL}
+    set_setting("proxy_cf_auto_bad", json.dumps(keep))
+
+
+def _cf_auto_mark_bad(node_id):
+    if not node_id:
+        return
+    bad = _cf_auto_bad()
+    bad[str(node_id)] = time.time()
+    _cf_auto_save_bad(bad)
+
+
+def _cf_auto_remember(node_id):
+    """记住本次签到成功的节点，下次优先测它，并清掉它的坏标记。"""
+    set_setting("proxy_cf_auto_node", str(node_id or ""))
+    bad = _cf_auto_bad()
+    if bad.pop(str(node_id), None) is not None:
+        _cf_auto_save_bad(bad)
+
+
+def _cf_auto_remembered_node(nodes=None):
+    """auto 当前指向的节点：记住的上次成功节点，没有就第一个 Pro 节点。"""
+    nodes = proxy_pro_nodes() if nodes is None else nodes
+    remembered = (get_setting("proxy_cf_auto_node", "") or "").strip()
+    return next((node for node in nodes if node["id"] == remembered), None) or (nodes[0] if nodes else None)
+
+
+async def _cf_auto_prepare_pool(emit):
+    """auto 模式签到前备节点池：拉全部订阅候选补进 Pro 节点、重建内核。
+    拉取失败退回现有 Pro 节点；绝不静默改走本机 IP，也不动全局出口。
+    日志只写节点名和结果，绝不输出订阅链接/节点 link。"""
+    existing = proxy_pro_nodes()
+    subs = proxy_subs()
+    candidates, fetched_ok = [], 0
+    if subs:
+        emit("自动选择：正在拉取 %d 个机场订阅的候选节点…" % len(subs))
+        results = await asyncio.gather(*[
+            _to_thread(proxy_kernel.fetch_subscription, sub["url"],
+                       proxy_kernel.ua_for(sub["ua_key"], sub["ua_custom"]))
+            for sub in subs], return_exceptions=True)
+        for sub, result in zip(subs, results):
+            if isinstance(result, Exception):
+                # 异常文本可能带订阅链接，只报类型。
+                emit("自动选择：订阅「%s」拉取失败（%s），跳过" % (sub["name"], type(result).__name__))
+            else:
+                fetched_ok += 1
+                candidates.extend(result or [])
+        if not fetched_ok:
+            emit("自动选择：订阅全部拉取失败，退回现有 Pro 节点测活")
+    sorted_candidates = _cf_auto_sort_candidates(candidates, proxy_pro_kernel())
+    # 全局/观看/AI/通知出口正指着的 Pro 节点不清，免得动到别人的出口。
+    keep_ids = set()
+    for key in ("proxy_active", "proxy_emby_node", "proxy_ai_node", "proxy_notify_node"):
+        choice = (get_setting(key, "") or "").strip()
+        if choice.startswith("pro:"):
+            keep_ids.add(choice[4:])
+    merged, added = _cf_auto_merge_pool(
+        existing, sorted_candidates,
+        prune_stale=bool(subs) and fetched_ok == len(subs), keep_ids=keep_ids)
+    if not merged:
+        raise ValueError("自动选择：没有可用节点，请先到「出口IP设置」添加机场订阅或 Pro 节点")
+    if added or len(merged) != len(existing) or any(not node["local_port"] for node in merged):
+        await _to_thread(proxy_kernel.allocate_ports, merged)
+        set_setting("proxy_pro_nodes", json.dumps(merged, ensure_ascii=False))
+        if added:
+            emit("自动选择：已从订阅补入 %d 个候选节点，节点池共 %d 个" % (added, len(merged)))
+    status = await _to_thread(proxy_pro_apply)
+    if not status.get("running"):
+        raise ValueError("自动选择：Pro 内核没能启动，无法测活选节点，请到「出口IP设置」看内核状态")
+    # 内核实际监听端口与持久化不一致时同步回来，免得测活测错口。
+    detail = await _to_thread(proxy_kernel.kernel_status, BASE, True)
+    actual = {str(item.get("id")): int(item.get("port") or 0) for item in (detail.get("ports") or [])}
+    pool = proxy_pro_nodes()
+    changed = False
+    for node in pool:
+        port = actual.get(node["id"], 0)
+        if port and port != int(node.get("local_port") or 0):
+            node["local_port"] = port
+            changed = True
+    if changed:
+        set_setting("proxy_pro_nodes", json.dumps(
+            [{"id": node["id"], "name": node["name"], "link": node["link"],
+              "local_port": node["local_port"]} for node in pool], ensure_ascii=False))
+    merged_ids = {node["id"] for node in merged}
+    pool = [node for node in pool if node["id"] in merged_ids]
+    # 内核刚重启时端口可能还没监听，等几秒再测活，免得把好节点误判成坏的。
+    first_port = next((int(node["local_port"]) for node in pool if node.get("local_port")), 0)
+    if first_port:
+        for _ in range(25):
+            try:
+                _, writer = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", first_port), timeout=1)
+                writer.close()
+                break
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+    return pool
+
+
+async def _cf_auto_next_ok(ordered, start, emit):
+    """从 ordered[start:] 逐个测活，返回 (第一个测通的节点, 下一个下标)；
+    全不通返回 (None, len)。测不通的记坏标记，6 小时内不再测。"""
+    index = start
+    while index < len(ordered):
+        node = ordered[index]
+        index += 1
+        port = int(node.get("local_port") or 0)
+        if not port:
+            emit("自动选择：节点「%s」没有本地端口，跳过" % node["name"])
+            _cf_auto_mark_bad(node["id"])
+            continue
+        try:
+            ip = await _to_thread(proxy_kernel.test_local_port, port, CF_AUTO_TEST_TIMEOUT)
+        except Exception as error:  # noqa: BLE001
+            emit("自动选择：节点「%s」测活失败（%s），换下一个" % (node["name"], type(error).__name__))
+            _cf_auto_mark_bad(node["id"])
+            continue
+        emit("自动选择：节点「%s」测活通过，出口 IP %s" % (node["name"], ip))
+        return node, index
+    return None, index
+
+
 def cf_proxy_for_run(account_id=""):
     """只给 CF 签到浏览器用的出口；不动全局设置，也不影响 Telegram 和别的任务。"""
     choice = cf_proxy_choice()
@@ -18519,6 +18772,16 @@ def cf_proxy_for_run(account_id=""):
     if choice == "account":
         node = proxy_for_account(account_id)
         return node, "跟随当前出口 · " + _cf_proxy_label(node)
+    if choice == "auto":
+        # 非 _cf_run_worker 的调用方不做测速挑选，直接用记住的上次成功节点。
+        remembered = _cf_auto_remembered_node()
+        if remembered is None:
+            raise ValueError("CF 签到出口为自动选择，但还没有 Pro 节点，"
+                             "请先到「出口IP设置」添加机场订阅或 Pro 节点")
+        node = proxy_node_by_id("pro:" + remembered["id"])
+        if node is None:
+            raise ValueError("自动选择：Pro 内核未运行，节点「%s」暂时不可用" % remembered["name"])
+        return node, "自动选择 · " + remembered["name"]
     node = proxy_node_by_id(choice)
     if node is None:
         raise ValueError("CF 签到出口节点已失效，请到「设置 → CF验证环境」重新选择")
@@ -18531,6 +18794,8 @@ def _cf_proxy_payload():
     options = [
         {"id": "account", "name": "跟随当前出口", "detail": "账号有分配用账号的，否则用全局"},
         {"id": "direct", "name": "本机 IP", "detail": "VPS 直连，不挂代理"},
+        {"id": "auto", "name": "自动选择",
+         "detail": "签到前从订阅候选测速选可用节点，失败自动换（不动全局出口）"},
     ]
     for node in proxy_nodes():
         options.append({"id": node["id"], "name": node["name"],
@@ -18552,6 +18817,10 @@ def _cf_proxy_payload():
         label = "跟随当前出口（账号优先）"
     elif choice == "direct":
         label = "本机 IP（VPS 直连）"
+    elif choice == "auto":
+        remembered_id = (get_setting("proxy_cf_auto_node", "") or "").strip()
+        remembered = next((node for node in pro_nodes if node["id"] == remembered_id), None)
+        label = "自动选择 · " + remembered["name"] if remembered else "自动选择（签到时测速挑选）"
     elif valid:
         label = next(item["name"] for item in options if item["id"] == choice)
     else:
@@ -18733,7 +19002,7 @@ async def cf_proxy_state():
 @app.post("/api/cf/proxy")
 async def cf_proxy_save(body: dict):
     choice = str((body or {}).get("id") or "account").strip()[:40] or "account"
-    if choice not in ("account", "direct") and proxy_node_by_id(choice) is None:
+    if choice not in ("account", "direct", "auto") and proxy_node_by_id(choice) is None:
         raise HTTPException(400, "出口节点不存在或未启动，请重新选择")
     set_setting("proxy_cf_node", choice)
     return _cf_proxy_payload()
@@ -18824,9 +19093,6 @@ async def _cf_run_worker(target, dry, emit, runtime, job):
                 emit("签名参数：%s" % ("有" if prepared["signed"] else "无"))
                 result = {"ok": True, "text": "", "shots": []}
             else:
-                proxy, proxy_label = cf_proxy_for_run(runtime.id)
-                emit("CF 出口：%s（只作用于本次签到浏览器；其他功能仍按账号/全局出口）" % proxy_label)
-
                 async def refresh_url():
                     """浏览器重载前重新向 Telegram 取签名地址，旧地址过期时不拿白页硬等。"""
                     button = prepared.get("button") or {}
@@ -18853,15 +19119,80 @@ async def _cf_run_worker(target, dry, emit, runtime, job):
                 if "请求异常" in str(prev.get("text") or ""):
                     target["_need_clearance"] = True
                     emit("上次缺通行证被拒，这次先等 cf_clearance 再点")
-                result = await asyncio.wait_for(
-                    cf_signin.run_browser(prepared["url"], target, proxy, emit,
-                                           shot_dir=str(CF_SHOTS), state=job,
-                                           refresh_url=refresh_url,
-                                           follow_return=follow_return,
-                                           ai_click=_cf_ai_click,
-                                           timezone_name=tz_name(),
-                                           diag=diag, proxy_label=proxy_label),
-                    timeout=CF_RUN_TIMEOUT)
+
+                async def run_once(proxy, proxy_label, timeout):
+                    return await asyncio.wait_for(
+                        cf_signin.run_browser(prepared["url"], target, proxy, emit,
+                                               shot_dir=str(CF_SHOTS), state=job,
+                                               refresh_url=refresh_url,
+                                               follow_return=follow_return,
+                                               ai_click=_cf_ai_click,
+                                               timezone_name=tz_name(),
+                                               diag=diag, proxy_label=proxy_label),
+                        timeout=timeout)
+
+                if cf_proxy_choice() != "auto":
+                    proxy, proxy_label = cf_proxy_for_run(runtime.id)
+                    emit("CF 出口：%s（只作用于本次签到浏览器；其他功能仍按账号/全局出口）" % proxy_label)
+                    result = await run_once(proxy, proxy_label, CF_RUN_TIMEOUT)
+                else:
+                    # 自动选择：备节点池 → 逐个测活 → 第一个测通的先签，
+                    # 没签成（测速通不代表过 Turnstile）就标记坏节点、换下一个再试一次。
+                    job["phase"] = "自动选择出口节点"
+                    job["phase_started"] = int(time.time())
+                    pool = [node for node in await _cf_auto_prepare_pool(emit)
+                            if not _cf_auto_is_xhttp(node)]
+                    if not pool:
+                        raise ValueError("自动选择：节点池里只有 XHTTP 节点，"
+                                         "请到「出口IP设置」确认订阅里有普通节点")
+                    remembered_id = (get_setting("proxy_cf_auto_node", "") or "").strip()
+                    ordered, skipped = _cf_auto_order_nodes(pool, remembered_id, _cf_auto_bad())
+                    ordered = ordered[:CF_AUTO_MAX_NODES]
+                    if skipped:
+                        emit("自动选择：跳过 %d 个 6 小时内失败过的节点" % skipped)
+                    index = 0
+                    result = None
+                    for attempt in (1, 2):
+                        node, index = await _cf_auto_next_ok(ordered, index, emit)
+                        if node is None:
+                            if result is None:
+                                raise ValueError(
+                                    "自动选择：%d 个候选节点全部测不通，"
+                                    "本次不走本机 IP，签到中止" % len(ordered))
+                            emit("自动选择：没有更多测通的候选节点，保留上一次尝试结果")
+                            break
+                        proxy = {"id": "pro:" + node["id"], "name": node["name"], "type": "socks5",
+                                 "host": "127.0.0.1", "port": int(node["local_port"]),
+                                 "user": "", "pass": ""}
+                        proxy_label = "自动选择 · " + node["name"]
+                        emit("CF 出口：%s（第 %d 次尝试，只作用于本次签到浏览器；"
+                             "其他功能仍按账号/全局出口）" % (proxy_label, attempt))
+                        job["phase"] = "浏览器签到"
+                        job["phase_started"] = int(time.time())
+                        try:
+                            result = await run_once(proxy, proxy_label, CF_AUTO_ATTEMPT_TIMEOUT)
+                        except asyncio.CancelledError:
+                            raise
+                        except asyncio.TimeoutError:
+                            emit("自动选择：节点「%s」浏览器尝试超时（%d 秒）"
+                                 % (node["name"], CF_AUTO_ATTEMPT_TIMEOUT))
+                            result = {"ok": False,
+                                      "text": "自动选择节点 %s 浏览器尝试超时" % node["name"],
+                                      "shots": list(job.get("shots") or [])}
+                        except Exception as error:  # noqa: BLE001
+                            emit("自动选择：节点「%s」浏览器尝试出错（%s）"
+                                 % (node["name"], type(error).__name__))
+                            result = {"ok": False,
+                                      "text": "自动选择节点 %s 出错：%s" % (node["name"], str(error)[:200]),
+                                      "shots": list(job.get("shots") or [])}
+                        if result.get("ok"):
+                            _cf_auto_remember(node["id"])
+                            emit("自动选择：节点「%s」签到成功，已记住，下次优先用它" % node["name"])
+                            break
+                        _cf_auto_mark_bad(node["id"])
+                        if attempt == 1:
+                            emit("自动选择：节点「%s」这次没签成，已标记，换下一个测通节点重试"
+                                 % node["name"])
     except asyncio.TimeoutError:
         phase = str(job.get("phase") or "未知")
         try:
@@ -19533,6 +19864,7 @@ SETTING_KEYS = ["tz", "log_keep_days", "cooldown", "delay", "ignore_bots", "api_
                 "notify_update_push", "notify_update_popup",
                 "notify_digest", "notify_digest_time", "notify_quiet", "notify_quiet_start", "notify_quiet_end",
                 "proxy_nodes", "proxy_active", "proxy_cf_node",
+                "proxy_cf_auto_node", "proxy_cf_auto_bad",
                 "proxy_pro_kernel", "proxy_pro_nodes", "proxy_subs",
                 "ai_base", "ai_key", "ai_model", "ai_enabled", "ocr_enabled",
                 "flock_enabled", "flock_count", "flock_minutes", "flock_pool", "task_concurrency",
@@ -19560,6 +19892,7 @@ DEFAULTS = {"cooldown": "20", "delay": "1.0 3.0", "ignore_bots": "1", "theme": "
             "notify_update_push": "1", "notify_update_popup": "1",
             "notify_quiet": "0", "notify_quiet_start": "23:30", "notify_quiet_end": "07:30",
             "proxy_nodes": "[]", "proxy_active": "", "proxy_cf_node": "account",
+            "proxy_cf_auto_node": "", "proxy_cf_auto_bad": "{}",
             "proxy_pro_kernel": "xray", "proxy_pro_nodes": "[]", "proxy_subs": "[]"}
 
 

@@ -10843,7 +10843,7 @@ async function saveCfProxy(id){
   try{
     const d=await api('/api/cf/proxy',{method:'POST',body:JSON.stringify({id:id})});
     cfProxyData=d;renderCfProxy();
-    toast(id==='account'?'CF 签到改回跟随当前出口':(id==='direct'?'CF 签到改走本机 IP':'CF 签到出口已切换'));
+    toast(id==='account'?'CF 签到改回跟随当前出口':(id==='direct'?'CF 签到改走本机 IP':(id==='auto'?'CF 签到出口已切换为自动选择':'CF 签到出口已切换')));
   }catch(e){toast(e.message||'切换失败',1);loadCfProxy()}
 }
 async function loadCfEnv(){
