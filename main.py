@@ -9042,6 +9042,11 @@ def _red_envelope_button(btns):
             data = getattr(btn, "data", None) or b""
             if isinstance(data, bytes) and data.startswith(prefixes):
                 return btn
+    for row in (btns or []):
+        for btn in (row or []):
+            text = str(getattr(btn, "text", "") or "")
+            if "抢红包" in text or "領紅包" in text or "领红包" in text:
+                return btn
     return None
 
 
