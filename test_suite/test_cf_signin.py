@@ -526,6 +526,15 @@ class CfAutoNodeTests(unittest.TestCase):
     def _cand(name, link, protocol='vless', supported=True):
         return {'name': name, 'link': link, 'protocol': protocol, 'supported': supported}
 
+    def test_fallback_node_when_probe_all_fail(self):
+        fallback = self.b['_cf_auto_fallback_node']
+        nodes = [{'id': 'a', 'name': '日本-01', 'local_port': 1001},
+                 {'id': 'b', 'name': '日本-02', 'local_port': 1002},
+                 {'id': 'c', 'name': '无端口', 'local_port': 0}]
+        self.assertEqual(fallback(nodes, 1)['id'], 'a')
+        self.assertEqual(fallback(nodes, 2)['id'], 'b')
+        self.assertIsNone(fallback([], 1))
+
     def test_candidates_filtered_and_region_sorted(self):
         candidates = [
             self._cand('美国-01', 'vless://u@us.example.com:443#us'),

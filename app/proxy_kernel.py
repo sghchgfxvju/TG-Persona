@@ -780,10 +780,14 @@ def test_local_port(port: int, timeout=15):
     import asyncio
 
     async def probe():
+        import ssl as _ssl
         from python_socks.async_.asyncio import Proxy as SocksProxy
         proxy = SocksProxy.from_url("socks5://127.0.0.1:%d" % int(port))
-        sock = await proxy.connect(dest_host="api.ipify.org", dest_port=80, timeout=timeout)
-        reader, writer = await asyncio.open_connection(sock=sock)
+        # 走 443+TLS 测活：CFNext 类节点出站 80 端口常被拦、443 正常，
+        # 用 80 测会把能签到的节点全误判成坏的（2026-12-20 实测 8 个全超时）。
+        sock = await proxy.connect(dest_host="api.ipify.org", dest_port=443, timeout=timeout)
+        reader, writer = await asyncio.open_connection(
+            sock=sock, ssl=_ssl.create_default_context(), server_hostname="api.ipify.org")
         try:
             writer.write(b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: tg-persona\r\nConnection: close\r\n\r\n")
             await writer.drain()

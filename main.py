@@ -8439,6 +8439,12 @@ async def resolve_entity(peer):
         return None
 
 
+def _grab_delay_seconds():
+    """抢红包随机延迟：别每次都第一个抢到，显得像脚本。2~7 秒随机，
+    红包个数一般够（乐观 33 个），不至于抢不到。"""
+    return random.uniform(2, 7)
+
+
 async def on_auto_event(event):
     """抢注 / 抢红包:监控群出现触发关键词时自动行动"""
     if get_runtime().running["paused"] or not event.is_group or event.out:
@@ -8500,6 +8506,9 @@ async def on_auto_event(event):
                 run = persona_store.start_run(get_account_db(), a["id"], a["type"], a["name"], chat)
                 run_token = persona_store.execution.set({"run_id": run, "task_id": a["id"], "chat_id": chat})
                 persona_store.event(get_account_db(), "trigger", {"message_id": event.id})
+                delay = _grab_delay_seconds()
+                log.info("抢红包 随机延迟 %.1f 秒再抢 群=%s 任务=%s", delay, chat, a["name"])
+                await asyncio.sleep(delay)
                 await _event_bubbled_reply(event, "respond" if a["action"] == "send" else "reply",
                                            chat, rt, "grabcodes", BUBBLE_SPLIT_RATIO_AFTER_GRAB)
                 get_runtime().auto_last_ts[key] = now
@@ -8519,6 +8528,9 @@ async def on_auto_event(event):
                 persona_store.event(get_account_db(), "click", {"message_id": event.id})
                 get_runtime().auto_last_ts[key] = now
                 btn_label = (str(getattr(target_btn, "text", "") or "").strip() or "无文字")[:24]
+                delay = _grab_delay_seconds()
+                log.info("抢红包 随机延迟 %.1f 秒再抢 群=%s 任务=%s", delay, chat, a["name"])
+                await asyncio.sleep(delay)
                 answer = await gated("点击按钮", lambda: target_btn.click())
                 popup = str(getattr(answer, "message", answer if isinstance(answer, str) else "") or "")
                 outcome = _redpacket_result(popup)
@@ -18741,6 +18753,15 @@ async def _cf_auto_prepare_pool(emit):
     return pool
 
 
+def _cf_auto_fallback_node(ordered, attempt):
+    """测活全军覆没时的兜底候选：测活可能误判（目标站/端口问题），
+    浏览器实签才是真测。第 1 次用排第一的，第 2 次用排第二的。"""
+    nodes = [node for node in (ordered or []) if int(node.get("local_port") or 0)]
+    if not nodes:
+        return None
+    return nodes[min(max(int(attempt), 1) - 1, len(nodes) - 1)]
+
+
 async def _cf_auto_next_ok(ordered, start, emit):
     """从 ordered[start:] 逐个测活，返回 (第一个测通的节点, 下一个下标)；
     全不通返回 (None, len)。测不通的记坏标记，6 小时内不再测。"""
@@ -19155,12 +19176,18 @@ async def _cf_run_worker(target, dry, emit, runtime, job):
                     for attempt in (1, 2):
                         node, index = await _cf_auto_next_ok(ordered, index, emit)
                         if node is None:
-                            if result is None:
-                                raise ValueError(
-                                    "自动选择：%d 个候选节点全部测不通，"
-                                    "本次不走本机 IP，签到中止" % len(ordered))
-                            emit("自动选择：没有更多测通的候选节点，保留上一次尝试结果")
-                            break
+                            # 测活全失败不直接放弃：测活可能误判，拿排前面的
+                            # 节点用浏览器实签兜底（被 WAF 拦会快速失败换下一个）。
+                            node = _cf_auto_fallback_node(ordered, attempt)
+                            if node is None:
+                                if result is None:
+                                    raise ValueError(
+                                        "自动选择：%d 个候选节点全部测不通，"
+                                        "本次不走本机 IP，签到中止" % len(ordered))
+                                emit("自动选择：没有更多候选节点，保留上一次尝试结果")
+                                break
+                            emit("自动选择：测活全部失败，改用浏览器实签兜底试节点「%s」"
+                                 % node["name"])
                         proxy = {"id": "pro:" + node["id"], "name": node["name"], "type": "socks5",
                                  "host": "127.0.0.1", "port": int(node["local_port"]),
                                  "user": "", "pass": ""}
